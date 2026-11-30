@@ -55,8 +55,6 @@ jobs:
 
       - name: "🌐 Krok 4: Instalacja Quarto CLI"
         uses: quarto-dev/quarto-actions/setup@v2
-        with:
-          version: '1.4.550'
 
       - name: "📊 Krok 5: Renderowanie Quarto Dashboard do folderu docs/"
         run: |
