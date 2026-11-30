@@ -1,10 +1,18 @@
-name: Build and Deploy Quarto Dashboard to GitHub Pages
+name: Update Data and Deploy Quarto Dashboard
+
+# Ten plik to instrukcja dla robota GitHub Actions. Wszystkie kroki wykonują się
+# W CHMURZE, na komputerze wypożyczonym na kilka minut przez GitHuba –
+# na Twoim komputerze nic się nie instaluje ani nie uruchamia.
 
 on:
-  # 1. Ręczne wywołanie z poziomu GitHub Actions
+  # 1. Ręczne uruchomienie: zakładka Actions -> przycisk "Run workflow"
   workflow_dispatch:
 
-  # 2. Automatyczne uruchomienie przy zmianach w kodzie lub danych
+  # 2. Harmonogram Cron: w każdy poniedziałek o 06:00 UTC
+  schedule:
+    - cron: '0 6 * * 1'
+
+  # 3. Każda zmiana plików dashboardu w gałęzi main
   push:
     branches:
       - main
@@ -17,7 +25,7 @@ on:
       - 'fetch_data.R'
       - '.github/workflows/**'
 
-# Uprawnienia bota do publikacji w GitHub Pages i commitowania
+# Uprawnienia robota: zapis commitów z danymi oraz publikacja w GitHub Pages
 permissions:
   contents: write
   pages: write
@@ -25,14 +33,14 @@ permissions:
 
 concurrency:
   group: 'pages'
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
+  update-and-deploy:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment2.outputs.page_url || steps.deployment3.outputs.page_url }}
 
     steps:
       - name: "📥 Krok 1: Pobranie kodu repozytorium"
@@ -49,25 +57,76 @@ jobs:
         with:
           packages: |
             any::tidyverse
+            any::jsonlite
             any::plotly
             any::knitr
             any::rmarkdown
 
-      - name: "🌐 Krok 4: Instalacja Quarto CLI"
+      # Kroki 4 i 5 (świeże dane) wykonują się tylko przy uruchomieniu ręcznym i z harmonogramu.
+      # Przy zwykłej zmianie plików (push) robot publikuje dashboard z danymi, które są w repozytorium.
+      - name: "🌍 Krok 4: Pobranie świeżych danych z API Banku Światowego"
+        if: github.event_name != 'push'
+        run: Rscript fetch_data.R
+
+      - name: "💾 Krok 5: Automatyczny commit i push zaktualizowanych danych"
+        if: github.event_name != 'push'
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/macro_data.csv
+
+          if git diff --staged --quiet; then
+            echo "Brak nowych danych w API. Pomijam tworzenie commita."
+          else
+            git commit -m "chore(data): aktualizacja wskaznikow z API Banku Swiatowego"
+            git push
+          fi
+
+      - name: "🌐 Krok 6: Instalacja Quarto CLI"
+        # Bez przypiętej wersji: instaluje się najnowsze wydanie Quarto. Przypięcie starej wersji
+        # kończyło się błędem "packages were downgraded" (exit code 100), bo serwer GitHuba
+        # ma już nowsze Quarto i instalator odmawia cofnięcia wersji.
         uses: quarto-dev/quarto-actions/setup@v2
 
-      - name: "📊 Krok 5: Renderowanie Quarto Dashboard do folderu docs/"
+      - name: "📊 Krok 7: Renderowanie Quarto Dashboard do folderu docs/"
         run: |
           quarto render dashboard.qmd --output-dir docs --output index.html
 
-      - name: "🚀 Krok 6: Konfiguracja GitHub Pages"
+      - name: "🚀 Krok 8: Konfiguracja GitHub Pages"
         uses: actions/configure-pages@v5
 
-      - name: "📦 Krok 7: Zapisanie artefaktów GitHub Pages"
+      - name: "📦 Krok 9: Zapisanie artefaktów GitHub Pages"
         uses: actions/upload-pages-artifact@v3
         with:
           path: 'docs'
 
-      - name: "🌐 Krok 8: Wdrożenie na żywo na GitHub Pages"
+      # Obejście znanego błędu GitHuba (actions/deploy-pages, zgłoszenie nr 451): wdrożenie czasem
+      # "nie widzi" dopiero co zapisanego artefaktu i kończy się komunikatem
+      # 'No artifacts named "github-pages" were found'. Dlatego chwilę czekamy,
+      # a nieudane wdrożenie ponawiamy do dwóch razy (samego zapisu artefaktu nie powtarzamy).
+      - name: "⏳ Pauza przed wdrożeniem"
+        run: sleep 20
+
+      - name: "🌐 Krok 10: Wdrożenie na żywo na GitHub Pages"
         id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: "⏳ Pauza przed ponowieniem 1"
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+
+      - name: "🔁 Krok 10: Wdrożenie – ponowienie 1"
+        id: deployment2
+        if: steps.deployment.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: "⏳ Pauza przed ponowieniem 2"
+        if: steps.deployment2.outcome == 'failure'
+        run: sleep 60
+
+      - name: "🔁 Krok 10: Wdrożenie – ponowienie 2"
+        id: deployment3
+        if: steps.deployment2.outcome == 'failure'
         uses: actions/deploy-pages@v4
